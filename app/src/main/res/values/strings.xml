@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MiniMacro</string>
+    <string name="accessibility_desc">O MiniMacro usa este serviço para mostrar o painel flutuante por cima de outros apps e para repetir na tela os toques que você gravou. Ele não lê o conteúdo da tela nem envia nada para a internet.</string>
+</resources>
