@@ -5,6 +5,8 @@ import android.accessibilityservice.GestureDescription;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
@@ -16,6 +18,7 @@ import android.os.SystemClock;
 import android.util.SparseArray;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
@@ -100,6 +103,15 @@ public class MacroService extends AccessibilityService {
     private long loopStart;
     private boolean gestureBusy;
     private long busyDeadline;
+    /** true quando os toques de verdade chegam com o mesmo id dos toques injetados (emuladores). */
+    private boolean virtualIdIsReal;
+    /** true depois que um mouse passou por cima do painel ou da camada de gravação. */
+    private boolean mouseSeen;
+    private int passTries;
+
+    // ---- cursor desenhado pelo app ----
+    private final Paint cursorFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cursorEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     /** Caminho de um dedo enquanto ele está na tela. */
     private static final class Track {
@@ -186,23 +198,76 @@ public class MacroService extends AccessibilityService {
     // Painel
     // ------------------------------------------------------------------
 
-    /** Painel que ignora toques injetados durante a reprodução, para o macro não apertar "parar" sozinho. */
+    /**
+     * Painel flutuante. Duas coisas além de um LinearLayout comum:
+     *  - ignora os toques que o próprio macro injeta, para ele não apertar "parar" sozinho;
+     *  - desenha um cursor quando o mouse passa por cima (em emuladores o cursor do jogo
+     *    some em cima do painel, e sem isso não dá para ver onde o mouse está).
+     */
     private final class PanelLayout extends LinearLayout {
+        private float hoverX;
+        private float hoverY;
+        private boolean hovering;
+
         PanelLayout(Context c) {
             super(c);
         }
 
         @Override
         public boolean dispatchTouchEvent(MotionEvent e) {
-            if (state == State.PLAYING && e.getDeviceId() == INJECTED_DEVICE_ID) {
+            boolean virtual = e.getDeviceId() == INJECTED_DEVICE_ID;
+            if (virtual && state != State.PLAYING && !passing) {
+                // Neste aparelho (emulador) os toques de verdade também chegam com esse id,
+                // então ele não serve para separar o que é do macro.
+                virtualIdIsReal = true;
+            }
+            if (virtual && state == State.PLAYING && gestureBusy && !virtualIdIsReal) {
                 return true;
             }
             return super.dispatchTouchEvent(e);
+        }
+
+        @Override
+        public boolean onInterceptHoverEvent(MotionEvent e) {
+            mouseSeen = true;
+            hovering = e.getActionMasked() != MotionEvent.ACTION_HOVER_EXIT;
+            hoverX = e.getX();
+            hoverY = e.getY();
+            invalidate();
+            return false;
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (hovering) {
+                drawCursor(canvas, hoverX, hoverY, false);
+            }
+        }
+    }
+
+    /** Bolinha que marca onde o mouse (ou o dedo) está. */
+    private void drawCursor(Canvas canvas, float x, float y, boolean pressed) {
+        float radius = dp(pressed ? 9 : 6);
+        cursorFill.setStyle(Paint.Style.FILL);
+        cursorFill.setColor(pressed ? 0xDDFF5252 : 0xFFFFFFFF);
+        cursorEdge.setStyle(Paint.Style.STROKE);
+        cursorEdge.setStrokeWidth(dp(2));
+        cursorEdge.setColor(0xFF000000);
+        canvas.drawCircle(x, y, radius, cursorFill);
+        canvas.drawCircle(x, y, radius, cursorEdge);
+    }
+
+    private void useArrowPointer(View view) {
+        try {
+            view.setPointerIcon(PointerIcon.getSystemIcon(this, PointerIcon.TYPE_ARROW));
+        } catch (RuntimeException ignored) {
         }
     }
 
     private void buildPanel() {
         panel = new PanelLayout(this);
+        useArrowPointer(panel);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackground(box(0xF01E1F22, dp(14), 0x40FFFFFF));
         int pad = dp(6);
@@ -509,15 +574,50 @@ public class MacroService extends AccessibilityService {
     // Gravação
     // ------------------------------------------------------------------
 
+    /**
+     * Camada transparente em tela cheia que recebe os toques durante a gravação.
+     * Como ela fica na frente do jogo, o jogo deixa de ver o mouse; por isso a camada
+     * desenha o próprio cursor, que acompanha o mouse e fica vermelho ao clicar.
+     */
     private final class CaptureView extends View {
+        private float cursorX;
+        private float cursorY;
+        private boolean hasCursor;
+        private boolean pressed;
+
         CaptureView(Context c) {
             super(c);
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent e) {
+            int action = e.getActionMasked();
+            track(e, action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL);
             onCaptureTouch(e);
             return true;
+        }
+
+        @Override
+        public boolean onHoverEvent(MotionEvent e) {
+            mouseSeen = true;
+            track(e, false);
+            return true;
+        }
+
+        private void track(MotionEvent e, boolean down) {
+            cursorX = e.getX();
+            cursorY = e.getY();
+            hasCursor = true;
+            pressed = down;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (hasCursor) {
+                drawCursor(canvas, cursorX, cursorY, pressed);
+            }
         }
     }
 
@@ -532,6 +632,7 @@ public class MacroService extends AccessibilityService {
         passing = false;
 
         CaptureView view = new CaptureView(this);
+        useArrowPointer(view);
         view.setBackground(box(0x00000000, 0, 0x99FF5252)); // borda vermelha = gravando
         captureLp = new WindowManager.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -603,7 +704,9 @@ public class MacroService extends AccessibilityService {
     }
 
     private void onCaptureTouch(MotionEvent e) {
-        if (state != State.RECORDING || passing || e.getDeviceId() == INJECTED_DEVICE_ID) {
+        // "passing" já cobre o toque que nós mesmos repassamos ao jogo; não dá para filtrar
+        // pelo id do dispositivo porque em emuladores o toque de verdade usa o mesmo id.
+        if (state != State.RECORDING || passing) {
             return;
         }
         // getX/getY são relativos à camada; somando a diferença viram coordenadas de tela.
@@ -697,9 +800,12 @@ public class MacroService extends AccessibilityService {
                 endPassThrough();
                 return;
             }
-            boolean ok = dispatch(passEvent, 1f, passCallback);
+            // Com mouse, qualquer movimento do cursor pode cancelar um toque injetado que
+            // ainda está em andamento. Um toque bem curto quase não dá tempo de ser cancelado.
+            Macro.Event toSend = mouseSeen ? quickTap(passEvent) : passEvent;
+            boolean ok = dispatch(toSend, 1f, passCallback);
             if (ok) {
-                handler.postDelayed(passTimeout, passEvent.length() + 1500);
+                handler.postDelayed(passTimeout, toSend.length() + 1500);
             } else {
                 endPassThrough();
             }
@@ -721,12 +827,43 @@ public class MacroService extends AccessibilityService {
 
         @Override
         public void onCancelled(GestureDescription g) {
-            endPassThrough();
+            // com mouse, tenta de novo algumas vezes: o cursor em movimento cancela o toque
+            if (mouseSeen && state == State.RECORDING && passEvent != null && passTries < 3) {
+                passTries++;
+                handler.removeCallbacks(passTimeout);
+                handler.postDelayed(passStart, 50);
+            } else {
+                endPassThrough();
+            }
         }
     };
 
+    /** Versão curtinha de um toque simples (um dedo, sem arrastar). Arrastos ficam como estão. */
+    private Macro.Event quickTap(Macro.Event ev) {
+        if (ev.strokes.size() != 1) {
+            return ev;
+        }
+        Macro.Stroke s = ev.strokes.get(0);
+        float slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        for (int i = 1; i < s.xs.length; i++) {
+            if (Math.abs(s.xs[i] - s.xs[0]) > slop || Math.abs(s.ys[i] - s.ys[0]) > slop) {
+                return ev;
+            }
+        }
+        Macro.Stroke tap = new Macro.Stroke();
+        tap.start = 0;
+        tap.duration = Math.min(s.duration, 12);
+        tap.xs = new float[] {s.xs[0]};
+        tap.ys = new float[] {s.ys[0]};
+        Macro.Event quick = new Macro.Event();
+        quick.at = ev.at;
+        quick.strokes.add(tap);
+        return quick;
+    }
+
     private void passThrough(Macro.Event ev) {
         passing = true;
+        passTries = 0;
         passEvent = ev;
         setCaptureTouchable(false);
         handler.postDelayed(passStart, PASS_DELAY_MS);
@@ -929,6 +1066,16 @@ public class MacroService extends AccessibilityService {
         if (onClick != null) {
             b.setOnClickListener(onClick);
         }
+        // com mouse: o botão acende quando o cursor está em cima
+        b.setOnHoverListener((v, ev) -> {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_HOVER_ENTER) {
+                v.setBackground(box(0x33FFFFFF, dp(8), 0));
+            } else if (action == MotionEvent.ACTION_HOVER_EXIT) {
+                v.setBackground(null);
+            }
+            return false;
+        });
         return b;
     }
 

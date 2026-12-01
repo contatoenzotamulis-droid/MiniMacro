@@ -67,6 +67,18 @@ por cima, desinstale a anterior antes.
 5. Toque em ▶. Para parar, ■.
 6. Em ≡ salve o macro para usar depois. Renomear e excluir ficam na tela do app.
 
+## Em emulador com mouse (BlueStacks e parecidos)
+
+- Em cima do painel e durante a gravação o app desenha o próprio cursor: uma bolinha
+  branca que acompanha o mouse e fica vermelha ao clicar. O cursor do jogo some nessas
+  horas porque o jogo deixa de receber o movimento do mouse.
+- Durante a gravação o clique chega ao jogo um instante depois de soltar o botão.
+- Durante a reprodução, evite mexer o mouse dentro da janela do emulador: em versões
+  antigas do Android o movimento do mouse cancela o toque que o macro está fazendo.
+  Com o emulador minimizado ou com você usando outra janela isso não acontece.
+- Para atualizar o app, desinstale a versão anterior antes (cada build tem uma assinatura
+  diferente) e ative de novo em Acessibilidade.
+
 ## Limitações (são do Android, não dá para contornar sem root)
 
 - **Gravação com um pequeno atraso.** O Android não deixa um app ver toques feitos em
